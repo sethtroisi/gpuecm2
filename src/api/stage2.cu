@@ -70,6 +70,22 @@ bool cpu_root(const MontgomeryCurve &C, int S, const mpz_t v, mpz_t out) {
   return true;
 }
 
+/* For the self-check of P-1: the root x^f(v) + x^-f(v) with mpz_powm
+   (V is even in f(v), so the sign of f(v) does not matter). Returns false if
+   x is not invertible. */
+bool cpu_root_pm1(const Pm1Residue &X, int S, const mpz_t v, mpz_t out) {
+  mpz_srcptr n = X.n.get();
+  Z k, y, yi;
+  if (S < 0) dickson(k, v, (unsigned)-S, -1);
+  else mpz_pow_ui(k, v, (unsigned long)S);
+  mpz_abs(k, k);
+  mpz_powm(y, X.x, k, n);
+  if (!mpz_invert(yi, y, n)) return false;
+  mpz_add(out, y, yi);
+  mpz_mod(out, out, n);
+  return true;
+}
+
 /* the argument v (j d2 for F, i d1 for G) of output idx of a root plan */
 bool plan_argument(const ProgressionPlan &P, bool isF, const Stage2Params &sp, size_t idx, mpz_t v) {
   for (size_t p = 0; p < P.nprog; p++) {
@@ -279,8 +295,8 @@ Stage2Engine::Stage2Engine(const mpz_t n, const Stage2Params &sp) : sp_(sp) {
   ok_ = true;
 }
 
-const Stage2Engine::Plans &Stage2Engine::plans_for(size_t batch) {
-  std::unique_ptr<Plans> &p = plans_[batch];
+const Stage2Engine::Plans &Stage2Engine::plans_for(size_t batch, bool pm1) {
+  std::unique_ptr<Plans> &p = (pm1 ? plans_pm1_ : plans_)[batch];
   if (!p) {
     p.reset(new Plans);
     /* affine steps (stage2.h): a step waits for its batch inversion, so they
@@ -288,22 +304,27 @@ const Stage2Engine::Plans &Stage2Engine::plans_for(size_t batch) {
        times as many (GPUECM2_NPROG_MUL, testing aid), but at most 10 waves of
        additions, so that their tables (about 6 values per entry while they
        are converted) stay within the memory estimate's (stage2_gpu_bytes: 8
-       waves, 8 values per entry) */
+       waves, 8 values per entry). P-1 has no affine steps; its step entries
+       (two products) are cheaper than additions, so the same cost model is
+       applied with its own wave size. */
     const char *ea = getenv("GPUECM2_AFFINE"), *em = getenv("GPUECM2_NPROG_MUL");
     const size_t bits = mpz_sizeinbase(n_.get(), 2);
-    const int aff = ea && *ea ? atoi(ea)
+    const int aff = pm1 ? 0
+                  : ea && *ea ? atoi(ea)
                               : bits >= STAGE2_AFFINE_MIN_BITS && std::abs(sp_.S) <= STAGE2_AFFINE_MAX_S ? 3 : 0;
+    if (pm1 && !cap_pm1_) cap_pm1_ = pm1_root_step_capacity(bits);
+    const size_t cap = pm1 ? cap_pm1_ : cap_;
     const double mul = em ? atof(em) : 4;
-    const size_t np_max = 10 * cap_ / ((size_t)std::max(1, std::abs(sp_.S)) * batch);
+    const size_t np_max = 10 * cap / ((size_t)std::max(1, std::abs(sp_.S)) * batch);
     auto np = [&](bool affine, size_t t) {
       return affine ? std::max(t, std::min(np_max, std::max<size_t>(1, (size_t)(t * mul)))) : t;
     };
-    p->F = plan_roots_F(sp_, np(aff & 2, nprog_target(sp_.S, sp_.dF, jmax_ * sp_.d2, cap_, batch)));
-    p->G = plan_roots_G(sp_, np(aff & 1, nprog_target(sp_.S, sp_.k * sp_.dF, imax_ * sp_.d1, cap_, batch)));
+    p->F = plan_roots_F(sp_, np(aff & 2, nprog_target(sp_.S, sp_.dF, jmax_ * sp_.d2, cap, batch)));
+    p->G = plan_roots_G(sp_, np(aff & 1, nprog_target(sp_.S, sp_.k * sp_.dF, imax_ * sp_.d1, cap, batch)));
     if (getenv("GPUECM2_DEBUG"))
-      fprintf(stderr, "roots (batch %zu): wave %zu additions; F %zu progressions x %zu steps%s, G %zu x %zu%s\n",
-              batch, cap_, p->F.nprog, p->F.steps, aff & 2 ? " (affine)" : "", p->G.nprog, p->G.steps,
-              aff & 1 ? " (affine)" : "");
+      fprintf(stderr, "roots%s (batch %zu): wave %zu additions; F %zu progressions x %zu steps%s, G %zu x %zu%s\n",
+              pm1 ? " [P-1]" : "", batch, cap, p->F.nprog, p->F.steps, aff & 2 ? " (affine)" : "", p->G.nprog,
+              p->G.steps, aff & 1 ? " (affine)" : "");
     p->gF.reset(new RootPlanGPU(p->F, sp_.dF));
     p->gG.reset(new RootPlanGPU(p->G, sp_.dF));
     p->gF->affine = aff & 2;
@@ -325,12 +346,23 @@ Stage2Engine::~Stage2Engine() {
 
 std::vector<Stage2Outcome> Stage2Engine::run_batch(const MontgomeryCurve *Cs, size_t count, bool timed,
                                                    bool selfcheck) {
+  return run_any(Cs, nullptr, count, timed, selfcheck);
+}
+
+std::vector<Stage2Outcome> Stage2Engine::run_batch_pm1(const Pm1Residue *Xs, size_t count, bool timed,
+                                                       bool selfcheck) {
+  return run_any(nullptr, Xs, count, timed, selfcheck);
+}
+
+std::vector<Stage2Outcome> Stage2Engine::run_any(const MontgomeryCurve *Cs, const Pm1Residue *Xs, size_t count,
+                                                 bool timed, bool selfcheck) {
   std::vector<Stage2Outcome> outs(count);
   if (count == 0) return outs;
+  const bool pm1 = Xs != nullptr;
   const RnsContext &ctx = ctx_;
   const ZnLevels *zn = zn_.levels > 0 ? &zn_ : nullptr;
   const size_t dF = sp_.dF, k = sp_.k, B = count, N = B * dF;
-  const Plans &pl = plans_for(B);
+  const Plans &pl = plans_for(B, pm1);
   const cudaStream_t sp = s_poly_, sr = timed ? s_poly_ : s_roots_;
   Stage2Times tm;
   tm.batch = B;
@@ -359,7 +391,8 @@ std::vector<Stage2Outcome> Stage2Engine::run_batch(const MontgomeryCurve *Cs, si
   auto root_failure = [&](int r) {
     sync();
     if (r == ROOTS_FACTOR && B > 1) {
-      for (size_t c = 0; c < B; c++) outs[c] = run_batch(&Cs[c], 1, timed, selfcheck)[0];
+      for (size_t c = 0; c < B; c++)
+        outs[c] = pm1 ? run_any(nullptr, &Xs[c], 1, timed, selfcheck)[0] : run_any(&Cs[c], nullptr, 1, timed, selfcheck)[0];
       return outs;
     }
     for (Stage2Outcome &o : outs) o.status = r == ROOTS_FACTOR ? 2 : -1;
@@ -368,7 +401,7 @@ std::vector<Stage2Outcome> Stage2Engine::run_batch(const MontgomeryCurve *Cs, si
   };
   /* roots of F (the points' tables are shared with G), F and its product tree, 1/F */
   RootGenerator gen;
-  int r = gen.init(Cs, B, pl.scalar_bits, rfac.get(), sr);
+  int r = pm1 ? gen.init_pm1(Xs, B, pl.scalar_bits, rfac.get(), sr) : gen.init(Cs, B, pl.scalar_bits, rfac.get(), sr);
   uint32_t *FR = limb_alloc(ctx, N, sr);
   if (r == ROOTS_OK) r = gen.start(*pl.gF);
   if (r == ROOTS_OK) r = gen.next_block(ctx, FR, rfac.get());
@@ -424,7 +457,7 @@ std::vector<Stage2Outcome> Stage2Engine::run_batch(const MontgomeryCurve *Cs, si
     Check &K = chk[c];
     gmp_randstate_t rs;
     gmp_randinit_default(rs);
-    gmp_randseed_ui(rs, (unsigned long)mpz_get_ui(Cs[c].u.get()) ^ 0x5eed);
+    gmp_randseed_ui(rs, (unsigned long)mpz_get_ui(pm1 ? Xs[c].x.get() : Cs[c].u.get()) ^ 0x5eed);
     mpz_urandomm(K.x[0].get(), rs, n_.get());
     std::vector<uint32_t> w(nl);
     for (int t = 0; t < NCHK; t++) {
@@ -443,7 +476,8 @@ std::vector<Stage2Outcome> Stage2Engine::run_batch(const MontgomeryCurve *Cs, si
         Z v, f, cf;
         mpz_sub(f, n_.get(), K.x[1 + t].get());
         mpz_mod(f, f, n_.get());
-        if (plan_argument(pl.F, true, sp_, K.idx[t], v) && cpu_root(Cs[0], sp_.S, v, cf))
+        if (plan_argument(pl.F, true, sp_, K.idx[t], v) &&
+            (pm1 ? cpu_root_pm1(Xs[0], sp_.S, v, cf) : cpu_root(Cs[0], sp_.S, v, cf)))
           K.ok &= mpz_cmp(f, cf) == 0;
       }
     Z fr;
@@ -486,7 +520,8 @@ std::vector<Stage2Outcome> Stage2Engine::run_batch(const MontgomeryCurve *Cs, si
           }
         Z gv, v, cg;
         mpz_import(gv, nl, -1, 4, 0, 0, w.data());
-        if (plan_argument(pl.G, false, sp_, b * dF + i, v) && cpu_root(Cs[0], sp_.S, v, cg))
+        if (plan_argument(pl.G, false, sp_, b * dF + i, v) &&
+            (pm1 ? cpu_root_pm1(Xs[0], sp_.S, v, cg) : cpu_root(Cs[0], sp_.S, v, cg)))
           chk[0].ok &= mpz_cmp(gv, cg) == 0;
       }
       if (!zn) ctx.import_limbs(Gb[b % 2], N, N, Gb[b % 2], N, sp);  // (RNS storage; in place)

@@ -97,7 +97,7 @@ CASES = [
     ("param 0 sigma 5", [], [with_(PARAM="0", SIGMA="5")], "10000", None, "skip"),
     ("param 3 sigma 0", [], [with_(SIGMA="0")], "10000", None, "skip"),
     ("ETYPE 2", [], [dict(with_(), ETYPE="2")], "10000", None, "skip"),
-    ("METHOD P-1", [], [with_(METHOD="P-1")], "10000", None, "skip"),
+    ("METHOD P+1", [], [with_(METHOD="P+1")], "10000", None, "skip"),
     ("METHOD unknown", [], [with_(METHOD="QS")], "10000", None, "skip"),
     ("no X", [], [with_(X=None)], "10000", None, "skip"),
     ("no sigma or A", [], [with_(SIGMA=None)], "10000", None, "skip"),

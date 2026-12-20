@@ -56,6 +56,14 @@ gpuecm2_params_clear(p);
   (the faster choice; same results, docs/DESIGN.md). The environment variable
   `GPUECM2_RNS=1` or `0`, read when the first engine is made, forces RNS storage or limbs for
   all sizes; there is no interface call for it.
+- P-1 (API version 2): `gpuecm2_choose_params_pm1` (the same, with GMP-ECM's default B2 for
+  P-1, (B1/4)^1.7) and `gpuecm2_stage2_run_pm1(s, count, x, status, f, value, flags)` run
+  P-1 stage 2 on the P-1 stage 1 residues `x[i]` with the same engine and parameters (an
+  engine can serve ECM curves and P-1 residues of its number). The algorithm is GMP-ECM's
+  FFT continuation with the roots x^f(v) + x^-f(v), which covers every prime q in
+  [B2min, B2] as for ECM. It is not GMP-ECM's own P-1 stage 2 (`pm1fs2`, a different
+  algorithm with its own parameters), so there is no bit-for-bit value to compare; a factor
+  whose p - 1 has its largest prime in [B2min, B2] is found by both.
 - Not thread-safe: call from one thread (one engine per thread and GPU does work, but the
   default CUDA device of each thread must be set with `gpuecm2_set_device`).
 - A CUDA error (e.g. the GPU disappears) terminates the process with a message, as

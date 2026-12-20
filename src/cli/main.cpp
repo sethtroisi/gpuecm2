@@ -2,7 +2,7 @@
    This file is part of gpuecm2, distributed under the GNU Lesser General Public
    License, version 3 or later. See COPYING.LESSER and COPYING.
 
-   gpuecm2: ECM stage 2 on the GPU for residues saved by GMP-ECM.
+   gpuecm2: ECM and P-1 stage 2 on the GPU for residues saved by GMP-ECM.
    Usage: gpuecm2 [options] -resume <file> B1 [B2 | B2min-B2max]
    Output and parameter choices follow GMP-ECM's `ecm -resume`. */
 #include <cctype>
@@ -74,7 +74,10 @@ struct Text {
 void usage(FILE *f) {
   fprintf(f,
           "Usage: gpuecm2 [options] -resume <file> B1 [B2 | B2min-B2max]\n"
-          "Runs ECM stage 2 on the GPU for residues saved by GMP-ECM (ecm -save / -gpu -save).\n"
+          "Runs ECM stage 2 on the GPU for residues saved by GMP-ECM (ecm -save / -gpu -save),\n"
+          "and P-1 stage 2 for P-1 residues (ecm -pm1 -save) with the same algorithm: the\n"
+          "default B2 for P-1 is GMP-ECM's, (B1/4)^1.7, and every prime q in [B2min, B2] is\n"
+          "covered (P+1 residues are not supported).\n"
           "B1 must not exceed the B1 the residues were saved at.\n"
           "Numbers of up to %d bits (the GPUECM2_MAX_BITS of this build; at most 32768).\n"
           "Options:\n"
@@ -215,6 +218,7 @@ struct Job {
   ResumeRecord orig;  // as read (to redo it later)
   ResumeRecord rec;   // N with earlier factors divided out
   bool new_n = false; // starts a new N (resets the state when emitted)
+  bool pm1 = false;   // a P-1 residue (rec.x is the stage 1 residue)
   Z A;
   Stage2Params sp;
   Text text;          // output so far
@@ -230,11 +234,12 @@ Job prepare(const ResumeRecord &orig, const NState &st, const Stage2Request &req
   J.rec = orig;
   ResumeRecord &rec = J.rec;
   Text &o = J.text;
-  if (rec.method != METHOD_ECM) {
-    o.eprintf("Line %lu: only ECM residues are supported (P-1/P+1 not yet), skipping\n", rec.line_number);
+  if (rec.method != METHOD_ECM && rec.method != METHOD_PM1) {
+    o.eprintf("Line %lu: only ECM and P-1 residues are supported (P+1 not yet), skipping\n", rec.line_number);
     return J;
   }
-  if (rec.etype != ETYPE_MONTGOMERY) {
+  J.pm1 = rec.method == METHOD_PM1;
+  if (!J.pm1 && rec.etype != ETYPE_MONTGOMERY) {
     o.eprintf("Line %lu: only Montgomery curves are supported (ETYPE=%d), skipping\n", rec.line_number, rec.etype);
     return J;
   }
@@ -249,7 +254,7 @@ Job prepare(const ResumeRecord &orig, const NState &st, const Stage2Request &req
     J.new_n = true;
   }
   if (verbose >= 1) {
-    o.printf("Resuming ECM residue ");
+    o.printf("Resuming %s residue ", J.pm1 ? "P-1" : "ECM");
     if (!rec.program.empty() || !rec.who.empty() || !rec.time.empty()) o.printf("saved ");
     if (!rec.who.empty()) o.printf("by %s ", rec.who.c_str());
     if (!rec.program.empty()) o.printf("with %s ", rec.program.c_str());
@@ -281,7 +286,9 @@ Job prepare(const ResumeRecord &orig, const NState &st, const Stage2Request &req
 
   /* curve: A from sigma (or given A), point x from the file */
   Z x0, fac;
-  if (rec.have_sigma) {
+  if (J.pm1) {
+    /* P-1: nothing to set up */
+  } else if (rec.have_sigma) {
     int r = curve_from_param(fac, J.A, x0, rec.param, rec.sigma, rec.n);
     if (r == CURVE_ERROR) {
       o.eprintf("Line %lu: invalid sigma/param, skipping\n", rec.line_number);
@@ -291,21 +298,23 @@ Job prepare(const ResumeRecord &orig, const NState &st, const Stage2Request &req
   } else {
     mpz_mod(J.A, rec.A.get(), rec.n.get());
   }
-  if (print_curve) o.printf("CURVE line=%lu A=0x%Zx\n", rec.line_number, J.A.get());
+  if (print_curve && !J.pm1) o.printf("CURVE line=%lu A=0x%Zx\n", rec.line_number, J.A.get());
 
   Stage2Params &sp = J.sp;
   std::string err;
+  Stage2Request rq = req;
+  rq.pm1 = J.pm1;
   /* GMP-ECM's parameters, unless they need more GPU memory than is free:
      then use more blocks (smaller dF), which still covers at least B2 */
   Stage2Params sp0;
-  if (!compute_stage2_params(sp0, req, rec.n, &err)) {
+  if (!compute_stage2_params(sp0, rq, rec.n, &err)) {
     o.printf("%s\n", err.c_str());
     J.status = 1;
     return J;
   }
   const size_t budget = sp0.dF && sp0.k ? stage2_gpu_budget() : 0;
   bool raised = false;
-  if (!stage2_params_for_gpu(sp, req, rec.n, budget, &raised, &err)) {
+  if (!stage2_params_for_gpu(sp, rq, rec.n, budget, &raised, &err)) {
     o.eprintf("%s\n", err.c_str());
     J.status = 1;
     return J;
@@ -321,7 +330,8 @@ Job prepare(const ResumeRecord &orig, const NState &st, const Stage2Request &req
     else o.printf("B2=%Zd-%Zd", sp.B2min.get(), b2shown);
     if (sp.S > 0) o.printf(", polynomial x^%d", sp.S);
     else o.printf(", polynomial Dickson(%d)", -sp.S);
-    if (rec.have_sigma) o.printf(", sigma=%d:%Zd\n", rec.param, rec.sigma.get());
+    if (J.pm1) o.printf("\n");  // (GMP-ECM prints no x0 when resuming)
+    else if (rec.have_sigma) o.printf(", sigma=%d:%Zd\n", rec.param, rec.sigma.get());
     else o.printf(", A=%Zd\n", rec.A.get());
   }
   if (verbose >= 2) {
@@ -333,6 +343,12 @@ Job prepare(const ResumeRecord &orig, const NState &st, const Stage2Request &req
     }
   }
 
+  if (J.pm1) {
+    if (sp.dF == 0 || sp.k == 0) return J;  // B2 < B2min: nothing to do
+    if (getenv("GPUECM2_PARAMS_ONLY")) return J;
+    J.kind = Job::STAGE2;
+    return J;
+  }
   Z x(rec.x), y, a(J.A);
   mpz_set_ui(y, 1);
   if (montgomery_to_weierstrass(fac, x, y, a, rec.n) == CURVE_FACTOR_FOUND) {
@@ -359,9 +375,12 @@ Job prepare(const ResumeRecord &orig, const NState &st, const Stage2Request &req
 }
 
 bool same_params(const Stage2Params &a, const Stage2Params &b) {
+  /* (the jobs of a batch must also have the same method: same_job) */
   return a.dF == b.dF && a.k == b.k && a.d1 == b.d1 && a.d2 == b.d2 && a.S == b.S &&
          mpz_cmp(a.i0.get(), b.i0.get()) == 0;
 }
+
+bool same_job(const Job &a, const Job &b) { return a.pm1 == b.pm1 && same_params(a.sp, b.sp); }
 
 }  // namespace
 
@@ -436,7 +455,7 @@ int main(int argc, char **argv) {
   stage2_cpu_wait(spin);
   if (rns_store >= 0) stage2_set_rns_store(rns_store != 0);
   if (verbose >= 1)
-    printf("gpuecm2 %s [GMP %s] [ECM stage 2]\n", gpuecm2_version(), gmp_version);
+    printf("gpuecm2 %s [GMP %s] [ECM and P-1 stage 2]\n", gpuecm2_version(), gmp_version);
 
   int status = 0;
   NState st;
@@ -534,16 +553,26 @@ int main(int argc, char **argv) {
         pre = buf;
       }
     }
-    std::vector<MontgomeryCurve> C(batch.size());
-    for (size_t i = 0; i < batch.size(); i++) {
-      mpz_set(C[i].n.get(), batch[i].rec.n.get());
-      mpz_set(C[i].A.get(), batch[i].A.get());
-      mpz_set(C[i].u.get(), batch[i].rec.x.get());
-    }
     /* per-phase times need synchronisation between the phases, which also
        stops root generation from overlapping the polynomial arithmetic: only
        at -v -v -v */
-    std::vector<Stage2Outcome> res = engine->run_batch(C.data(), C.size(), verbose >= 4, selfcheck);
+    std::vector<Stage2Outcome> res;
+    if (J0.pm1) {
+      std::vector<Pm1Residue> X(batch.size());
+      for (size_t i = 0; i < batch.size(); i++) {
+        mpz_set(X[i].n.get(), batch[i].rec.n.get());
+        mpz_set(X[i].x.get(), batch[i].rec.x.get());
+      }
+      res = engine->run_batch_pm1(X.data(), X.size(), verbose >= 4, selfcheck);
+    } else {
+      std::vector<MontgomeryCurve> C(batch.size());
+      for (size_t i = 0; i < batch.size(); i++) {
+        mpz_set(C[i].n.get(), batch[i].rec.n.get());
+        mpz_set(C[i].A.get(), batch[i].A.get());
+        mpz_set(C[i].u.get(), batch[i].rec.x.get());
+      }
+      res = engine->run_batch(C.data(), C.size(), verbose >= 4, selfcheck);
+    }
     if (verbose >= 2 && batch.size() > 1) {
       char buf[160];
       snprintf(buf, sizeof buf, "Stage 2 of %zu residues together took %.0fms\n", batch.size(),
@@ -576,7 +605,7 @@ int main(int argc, char **argv) {
     ResumeRecord orig = queue.front();
     queue.pop_front();
     Job J = prepare(orig, st, req);
-    if (J.kind == Job::STAGE2 && (batch.empty() || same_params(J.sp, batch[0].sp))) {
+    if (J.kind == Job::STAGE2 && (batch.empty() || same_job(J, batch[0]))) {
       if (batch.empty()) {  // batch size for this number and these parameters
         const size_t budget = stage2_gpu_budget();
         engine_batch = batch_opt > 0 ? stage2_max_batch(J.rec.n.get(), J.sp, budget, (size_t)batch_opt)

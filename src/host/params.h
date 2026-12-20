@@ -31,6 +31,7 @@ struct Stage2Request {
   int S = 0;                    // 0: automatic (GMP-ECM's ECM_DEFAULT_S)
   double maxmem = 0;            // bytes; 0: no limit (GMP-ECM's CPU memory model)
   int use_ntt = 1;              // 1: GMP-ECM default rule, 0: never, 2: always
+  bool pm1 = false;             // P-1: GMP-ECM's default B2 for P-1, (B1/4)^1.7
   Stage2Request() { mpz_set_si(B2.get(), -1); mpz_set_si(B2min.get(), -1); }
 };
 

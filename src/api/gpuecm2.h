@@ -35,7 +35,7 @@
 extern "C" {
 #endif
 
-#define GPUECM2_API_VERSION 1
+#define GPUECM2_API_VERSION 2  /* 2: P-1 (gpuecm2_choose_params_pm1, gpuecm2_stage2_run_pm1) */
 
 /* result codes; per curve and of the calls (the first three as GMP-ECM's
    ECM_NO_FACTOR_FOUND, ECM_FACTOR_FOUND_STEP2 and ECM_ERROR) */
@@ -77,6 +77,11 @@ void gpuecm2_params_clear(gpuecm2_params p);
 int gpuecm2_choose_params(gpuecm2_params p, const mpz_t n, double B1, const mpz_t B2min, const mpz_t B2,
                           unsigned long k, int S, double maxmem, int ntt, char *err, size_t errlen);
 
+/* The same for P-1 stage 2: GMP-ECM's default B2 for P-1, (B1/4)^1.7, when B2
+   is NULL or negative; otherwise as gpuecm2_choose_params. */
+int gpuecm2_choose_params_pm1(gpuecm2_params p, const mpz_t n, double B1, const mpz_t B2min, const mpz_t B2,
+                              unsigned long k, int S, double maxmem, int ntt, char *err, size_t errlen);
+
 typedef struct gpuecm2_stage2 gpuecm2_stage2;
 
 /* An engine for modulus n (odd, at most the GPUECM2_MAX_BITS the library was built with:
@@ -97,6 +102,14 @@ void gpuecm2_stage2_free(gpuecm2_stage2 *s);
    Returns the number of curves with a factor, or GPUECM2_ERROR. */
 int gpuecm2_stage2_run(gpuecm2_stage2 *s, size_t count, mpz_t *A, mpz_t *x, int *status, mpz_t *f, mpz_t *value,
                        unsigned flags);
+
+/* P-1 stage 2 for count residues x[i] (the stage 1 results, mod n) with the
+   same engine and the same algorithm: the roots are x^f(v) + x^-f(v), so
+   every prime q in [B2min, B2] is covered (q = i d1 +- j d2 as for ECM).
+   status, f, value and the return value as for gpuecm2_stage2_run (f[i] is
+   gcd(x[i], n) when x[i] is not invertible). */
+int gpuecm2_stage2_run_pm1(gpuecm2_stage2 *s, size_t count, mpz_t *x, int *status, mpz_t *f, mpz_t *value,
+                           unsigned flags);
 
 /* Good number of curves per gpuecm2_stage2_run call: enough to keep the GPU
    busy when one curve is too small (small dF), within the free memory. */

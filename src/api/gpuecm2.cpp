@@ -58,10 +58,12 @@ void gpuecm2_params_clear(gpuecm2_params p) {
   mpz_clear(p->B2);
 }
 
-int gpuecm2_choose_params(gpuecm2_params p, const mpz_t n, double B1, const mpz_t B2min, const mpz_t B2,
-                          unsigned long k, int S, double maxmem, int ntt, char *err, size_t errlen) {
+namespace {
+int choose_params(gpuecm2_params p, const mpz_t n, double B1, const mpz_t B2min, const mpz_t B2, unsigned long k,
+                  int S, double maxmem, int ntt, char *err, size_t errlen, bool pm1) {
   if (mpz_sgn(n) <= 0 || mpz_even_p(n)) return fail(err, errlen, "n must be odd and positive");
   Stage2Request req;
+  req.pm1 = pm1;
   req.B1 = B1;
   if (B2 && mpz_sgn(B2) >= 0) mpz_set(req.B2.get(), B2);
   if (B2min && mpz_sgn(B2min) >= 0) mpz_set(req.B2min.get(), B2min);
@@ -77,6 +79,17 @@ int gpuecm2_choose_params(gpuecm2_params p, const mpz_t n, double B1, const mpz_
   mpz_set(p->B2min, sp.B2min.get());
   mpz_set(p->B2, sp.B2.get());
   return 0;
+}
+}  // namespace
+
+int gpuecm2_choose_params(gpuecm2_params p, const mpz_t n, double B1, const mpz_t B2min, const mpz_t B2,
+                          unsigned long k, int S, double maxmem, int ntt, char *err, size_t errlen) {
+  return choose_params(p, n, B1, B2min, B2, k, S, maxmem, ntt, err, errlen, false);
+}
+
+int gpuecm2_choose_params_pm1(gpuecm2_params p, const mpz_t n, double B1, const mpz_t B2min, const mpz_t B2,
+                              unsigned long k, int S, double maxmem, int ntt, char *err, size_t errlen) {
+  return choose_params(p, n, B1, B2min, B2, k, S, maxmem, ntt, err, errlen, true);
 }
 
 gpuecm2_stage2 *gpuecm2_stage2_new(const mpz_t n, const gpuecm2_params p, char *err, size_t errlen) {
@@ -175,6 +188,49 @@ int gpuecm2_stage2_run(gpuecm2_stage2 *s, size_t count, mpz_t *A, mpz_t *x, int 
     const size_t cnt = std::min(B, curves.size() - at);
     std::vector<Stage2Outcome> out =
         s->engine->run_batch(curves.data() + at, cnt, false, (flags & GPUECM2_SELFCHECK) != 0);
+    for (size_t c = 0; c < cnt; c++) {
+      const size_t i = idx[at + c];
+      const Stage2Outcome &o = out[c];
+      if (o.check_failed) status[i] = GPUECM2_CHECK_FAILED;
+      else if (o.status == 2) { status[i] = GPUECM2_FACTOR_FOUND; mpz_set(f[i], o.factor.get()); }
+      else if (o.status < 0) status[i] = GPUECM2_ERROR;
+      if (value && o.have_first) mpz_set(value[i], o.first_value.get());
+    }
+  }
+  int found = 0;
+  for (size_t i = 0; i < count; i++) found += status[i] == GPUECM2_FACTOR_FOUND;
+  return found;
+}
+
+int gpuecm2_stage2_run_pm1(gpuecm2_stage2 *s, size_t count, mpz_t *x, int *status, mpz_t *f, mpz_t *value,
+                           unsigned flags) {
+  if (!s || (count && (!x || !status || !f))) return GPUECM2_ERROR;
+  const mpz_srcptr n = s->n.get();
+  std::vector<Pm1Residue> res;
+  std::vector<size_t> idx;
+  res.reserve(count);
+  for (size_t i = 0; i < count; i++) {
+    status[i] = GPUECM2_NO_FACTOR;
+    if (value) mpz_set_ui(value[i], 0);
+    Pm1Residue X;
+    mpz_set(X.n.get(), n);
+    mpz_mod(X.x.get(), x[i], n);
+    Z g;
+    mpz_gcd(g.get(), X.x.get(), n);
+    if (mpz_cmp_ui(g.get(), 1) != 0) {
+      mpz_set(f[i], g.get());
+      status[i] = GPUECM2_FACTOR_FOUND;
+      continue;
+    }
+    res.push_back(std::move(X));
+    idx.push_back(i);
+  }
+  const size_t B = gpuecm2_stage2_batch_size(s);
+  s->engine->set_tree_cache((flags & GPUECM2_TREE_CACHE) != 0);
+  for (size_t at = 0; at < res.size(); at += B) {
+    const size_t cnt = std::min(B, res.size() - at);
+    std::vector<Stage2Outcome> out =
+        s->engine->run_batch_pm1(res.data() + at, cnt, false, (flags & GPUECM2_SELFCHECK) != 0);
     for (size_t c = 0; c < cnt; c++) {
       const size_t i = idx[at + c];
       const Stage2Outcome &o = out[c];

@@ -96,6 +96,58 @@ int main(void) {
   mpz_set_ui(fac, 1000);
   CHECK(gpuecm2_choose_params(p, fac, 10000, NULL, NULL, 0, 0, 0, 1, err, sizeof err) == GPUECM2_ERROR);
 
+  /* P-1: n = p r with p - 1 = 2 * 3 * 5 * ... * q, q = 400009 (a prime in
+     [B1, B2] for B1 = 10000 and the default B2 for P-1, (B1/4)^1.7 = 5.9e5);
+     x = 3^E(B1) mod n is the stage 1 residue */
+  {
+    mpz_t q, P, r, E, t;
+    unsigned long pr;
+    mpz_inits(q, P, r, E, t, NULL);
+    mpz_set_ui(q, 400009);
+    mpz_set_ui(P, 2);
+    for (pr = 3;; pr += 2) {  /* the smallest product of odd primes 3..pr making 2 s q + 1 prime */
+      mpz_set_ui(t, pr);
+      if (!mpz_probab_prime_p(t, 30)) continue;
+      mpz_mul_ui(P, P, pr);
+      mpz_mul(t, P, q);
+      mpz_add_ui(t, t, 1);
+      if (mpz_sizeinbase(t, 2) > 60 && mpz_probab_prime_p(t, 30)) break;
+    }
+    mpz_set(P, t);
+    mpz_set_str(r, "1522605027922533360535618378132637429718068114961380688657908494580122963258952897654000350692006139", 10);
+    mpz_mul(n, P, r);  /* p * RSA-100 */
+    mpz_set_ui(E, 1);
+    for (pr = 2; pr <= 10000; pr++) {
+      unsigned long pk = pr;
+      mpz_set_ui(t, pr);
+      if (!mpz_probab_prime_p(t, 30)) continue;
+      while (pk * pr <= 10000) pk *= pr;
+      mpz_mul_ui(E, E, pk);
+    }
+    mpz_set_ui(t, 3);
+    mpz_powm(x[0], t, E, n);
+    CHECK(gpuecm2_choose_params_pm1(p, n, 10000, NULL, NULL, 0, 0, 0, 1, err, sizeof err) == 0);
+    gmp_printf("P-1: dF=%lu, k=%lu, d=%lu, d2=%lu, S=%d, B2=%Zd\n", p->dF, p->k, p->d1, p->d2, p->S, p->B2);
+    CHECK(mpz_cmp_ui(p->B2, 590000) > 0 && mpz_cmp_ui(p->B2, 700000) < 0);
+    s = gpuecm2_stage2_new(n, p, err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+      mpz_add_ui(x[1], x[0], 1);
+      mpz_set(x[2], x[0]);
+      for (int flags = 0; flags <= 1; flags++) {
+        CHECK(gpuecm2_stage2_run_pm1(s, 3, x, status, f, v, flags ? GPUECM2_SELFCHECK : 0) == 2);
+        CHECK(status[0] == GPUECM2_FACTOR_FOUND && mpz_cmp(f[0], P) == 0);
+        CHECK(status[1] == GPUECM2_NO_FACTOR && mpz_sgn(v[1]) != 0);
+        CHECK(status[2] == GPUECM2_FACTOR_FOUND && mpz_cmp(f[2], P) == 0);
+      }
+      mpz_set_ui(x[1], 0);  /* not invertible: the factor n */
+      CHECK(gpuecm2_stage2_run_pm1(s, 2, x, status, f, v, 0) == 2);
+      CHECK(status[1] == GPUECM2_FACTOR_FOUND && mpz_cmp(f[1], n) == 0);
+      gpuecm2_stage2_free(s);
+    }
+    mpz_clears(q, P, r, E, t, NULL);
+  }
+
   gpuecm2_params_clear(p);
   for (i = 0; i < 3; i++) mpz_clears(A[i], x[i], f[i], v[i], NULL);
   mpz_clears(n, sigma, B2, x0, fac, expect, NULL);

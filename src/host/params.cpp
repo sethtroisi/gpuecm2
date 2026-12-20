@@ -13,6 +13,9 @@ namespace {
 /* GMP-ECM constants (ecm-impl.h, ecm-ecm.h, sp.h, x86_64 params.h) */
 const double ECM_COST = 11.0 / 6.0;
 const double DEFAULT_B2_EXPONENT = 1.43;
+/* GMP-ECM's default B2 for P-1 (pm1.c, ecm-impl.h): (B1 PM1FS2_COST)^PM1FS2_DEFAULT_B2_EXPONENT */
+const double PM1FS2_COST = 1.0 / 4.0;
+const double PM1FS2_DEFAULT_B2_EXPONENT = 1.7;
 const unsigned NTT_SIZE_THRESHOLD = 30;  // in 64-bit limbs
 const unsigned SP_NUMB_BITS = 62;        // 64-bit builds
 const double MUL_NTT_THRESHOLD = 16384;
@@ -163,7 +166,8 @@ bool compute_stage2_params(Stage2Params &out, const Stage2Request &req, const mp
 
   mpz_set(out.B2, req.B2.get());
   if (mpz_cmp_si(out.B2, -1) == 0)
-    mpz_set_d(out.B2, std::pow(ECM_COST * req.B1, DEFAULT_B2_EXPONENT));
+    mpz_set_d(out.B2, req.pm1 ? std::pow(req.B1 * PM1FS2_COST, PM1FS2_DEFAULT_B2_EXPONENT)
+                              : std::pow(ECM_COST * req.B1, DEFAULT_B2_EXPONENT));
   mpz_set(out.B2min, req.B2min.get());
   if (mpz_sgn(out.B2min) < 0) mpz_set_d(out.B2min, req.B1);
 

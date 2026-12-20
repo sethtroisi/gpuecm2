@@ -24,6 +24,17 @@ struct MontgomeryCurve {
   Z n, A, u;
 };
 
+/* P-1: the stage 1 residue x (canonical, mod n), as GMP-ECM saves it
+   (METHOD=P-1; X=...). Stage 2 uses GMP-ECM's FFT continuation with the
+   roots V_{f(v)} = x^f(v) + x^-f(v) instead of x(f(v) P): V_a = V_b (mod p)
+   iff a = +-b modulo the order of x mod p, exactly as x(aP) = x(bP) iff
+   a = +-b modulo the order of P, so the same parameters cover the same
+   primes (q = i d1 +- j d2) and Brent-Suyama's extension works the same way.
+   (GMP-ECM 6.0's P-1 stage 2 used this "x + 1/x trick" for even S > 6.) */
+struct Pm1Residue {
+  Z n, x;
+};
+
 enum { ROOTS_OK = 0, ROOTS_FACTOR = 1, ROOTS_ERROR = -1 };
 
 /* A plan prepared for the GPU: its scalars and output slots on the device
@@ -72,6 +83,9 @@ class RootGenerator {
   int init(const MontgomeryCurve &C, size_t maxbits, mpz_t factor, cudaStream_t s = 0) {
     return init(&C, 1, maxbits, factor, s);
   }
+  /* P-1 (Pm1Residue): the same plans give the roots x^f(v) + x^-f(v);
+     ROOTS_FACTOR only if x is not invertible mod n */
+  int init_pm1(const Pm1Residue *X, size_t count, size_t maxbits, mpz_t factor, cudaStream_t s = 0);
   int start(const RootPlanGPU &plan);
   int next_block(const RnsContext &ctx, uint32_t *out, mpz_t factor);
   int compute(const RnsContext &ctx, const ProgressionPlan &plan, uint32_t *out, mpz_t factor);
@@ -86,6 +100,8 @@ class RootGenerator {
 /* how many point additions of one progression step run concurrently on this
    GPU for a modulus of nbits bits (one "wave") */
 size_t root_step_capacity(size_t nbits);
+/* the same for the P-1 progression steps (two products per entry) */
+size_t pm1_root_step_capacity(size_t nbits);
 
 /* largest scalar (bits) a plan needs */
 size_t plan_scalar_bits(const ProgressionPlan &plan);

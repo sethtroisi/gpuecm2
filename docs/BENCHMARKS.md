@@ -479,3 +479,25 @@ the affine kernels) are compiled for two blocks per SM: stage 2 4.4% faster at 3
 thread) the spills made it 36% slower, so it is not used there. (A first batch that grows
 the stream-ordered memory pool runs the two streams one after the other under WSL2; from the
 second batch on they overlap.)
+
+## P-1 stage 2 (December 2026)
+
+P-1 stage 2 of residues saved by `ecm -pm1 -save` (GMP-ECM 7.0.6), default B2 of each program,
+one residue at a time, on a Colab **NVIDIA L4** (gpuecm2 built with `GPUECM2_MAX_BITS=2048`)
+against GMP-ECM 7.0.6's own P-1 stage 2 (`pm1fs2` with NTT) on one core of the same VM.
+The two programs use different algorithms and slightly different effective B2 (both cover
+every prime up to it):
+
+| N | B1 | gpuecm2 B2 (poly) | gpuecm2 | GMP-ECM B2 | GMP-ECM | ratio |
+|---|---|---|---|---|---|---|
+| 512 bits | 1e8 | 3.97e12 (Dickson(30)) | 376 ms | 4.54e12 | 12.6 s | 33 |
+| 1024 bits | 1e6 | 2.14e9 (Dickson(6)) | 22 ms | 1.75e9 | 578 ms | 26 |
+| 1024 bits | 1e7 | 9.62e10 (Dickson(12)) | 88 ms | 9.35e10 | 3.59 s | 41 |
+| 1024 bits | 1e8 | 3.97e12 (Dickson(30)) | 905 ms | 4.54e12 | 28.7 s | 32 |
+| 2048 bits | 1e6 | 1.65e9 (Dickson(6)) | 36 ms | 1.75e9 | 1.71 s | 48 |
+| 2048 bits | 1e7 | 8.10e10 (Dickson(12)) | 221 ms | 9.35e10 | 9.90 s | 45 |
+
+`pm1fs2` is much faster than GMP-ECM's ECM stage 2 at the same B2 (it exploits the
+multiplicative structure of P-1), hence the smaller ratio than for ECM; the P-1 roots
+themselves cost gpuecm2 little (two products per root and Brent–Suyama degree, no inversion).
+Batches of residues of one number (`-batch`) help for small B1 as for ECM.

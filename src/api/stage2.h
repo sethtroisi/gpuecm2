@@ -117,6 +117,15 @@ class Stage2Engine {
      which curve it belongs to (rare). The times are those of the batch. */
   std::vector<Stage2Outcome> run_batch(const MontgomeryCurve *C, size_t count, bool timed, bool selfcheck = false);
 
+  /* P-1 stage 2 of the residues X (same n) with the same algorithm and
+     parameters: the roots are x^f(v) + x^-f(v) (gpu/roots.h: Pm1Residue),
+     so the same primes are covered (q = i d1 +- j d2 in [B2min, B2]). The
+     self-check recomputes roots with mpz_powm. */
+  Stage2Outcome run_pm1(const Pm1Residue &X, bool timed, bool selfcheck = false) {
+    return run_batch_pm1(&X, 1, timed, selfcheck)[0];
+  }
+  std::vector<Stage2Outcome> run_batch_pm1(const Pm1Residue *X, size_t count, bool timed, bool selfcheck = false);
+
   /* Keep the transforms of F's product tree for the evaluation (dF a power
      of two, i.e. moduli up to 1920 bits with GMP-ECM's parameters): 2-6%
      faster, for (log2 dF - 2) (8 P - 4 nl) dF bytes more GPU memory per curve,
@@ -140,8 +149,12 @@ class Stage2Engine {
     std::unique_ptr<RootPlanGPU> gF, gG;
     size_t scalar_bits = 1;  // largest root scalar of both plans
   };
-  std::map<size_t, std::unique_ptr<Plans>> plans_;
-  const Plans &plans_for(size_t batch);
+  std::map<size_t, std::unique_ptr<Plans>> plans_, plans_pm1_;
+  size_t cap_pm1_ = 0;  // products of P-1 progression steps per wave
+  const Plans &plans_for(size_t batch, bool pm1 = false);
+  /* the body of run_batch (Cs) and run_batch_pm1 (Xs): exactly one is given */
+  std::vector<Stage2Outcome> run_any(const MontgomeryCurve *Cs, const Pm1Residue *Xs, size_t count, bool timed,
+                                     bool selfcheck);
   /* polynomial arithmetic and root generation run on separate streams, so
      that the roots of the next block of G are computed while the current
      one is processed */

@@ -36,6 +36,10 @@ struct RootsOps {
   void (*test_ops)(bool *ok, const MontgomeryCurve &C, const AffinePoint &P, const AffinePoint &Q, AffinePoint &R,
                    AffinePoint &D, AffinePoint &M);
   void (*batch_inverse_test)(int *ret, mpz_srcptr n, const std::vector<Z> *v, std::vector<Z> *inv, mpz_ptr factor);
+  /* P-1: the roots V_{f(v)}(x + 1/x) = x^f(v) + x^-f(v) (pm1_roots.inc) */
+  void (*make_pm1_impl)(RootGenerator::Impl **impl, int *ret, const Pm1Residue *X, size_t count, size_t maxbits,
+                        mpz_ptr factor, size_t *failed, cudaStream_t s);
+  void (*pm1_step_capacity)(size_t *out);
 };
 
 struct ProdOps {

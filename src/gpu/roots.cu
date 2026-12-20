@@ -9,6 +9,7 @@
 #include "gpu/roots.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -1049,7 +1050,7 @@ struct ImplT : RootGenerator::Impl {
     FX = FY = FZ = FT = GX = GY = GZ = GT = OS = OD = INV = AX0 = AY0 = AX1 = AY1 = PRE = nullptr;
     dflag = nullptr;
     for (const Level &L : lv)
-      for (void *p : {L.V, L.INV, L.NODES, L.INVN}) dfree(p, s);
+      for (void *p : std::initializer_list<void *>{L.V, L.INV, L.NODES, L.INVN}) dfree(p, s);
     lv.clear();
     if (hpin) {
       CUDA_CHECK(cudaFreeHost(hpin));
@@ -1447,13 +1448,16 @@ void step_capacity(size_t *out) {
   *out = (size_t)sms * std::max(blocks, 1) * (BLOCK / TPI);
 }
 
+#include "gpu/pm1_roots.inc"
+
 }  // namespace
 
 /* the entry points for this size */
 template <>
 const RootsOps &roots_ops<GPUECM2_SIZE_BITS>() {
   constexpr uint32_t B = GPUECM2_SIZE_BITS, T = GPUECM2_CGBN_TPI_FOR(GPUECM2_SIZE_BITS);
-  static const RootsOps ops = {make_impl<T, B>, step_capacity<T, B>, run_test_ops<T, B>, run_batch_inverse_test<T, B>};
+  static const RootsOps ops = {make_impl<T, B>,      step_capacity<T, B>,     run_test_ops<T, B>,
+                               run_batch_inverse_test<T, B>, make_pm1_impl<T, B>, pm1_step_capacity<T, B>};
   return ops;
 }
 #else  // the public functions, dispatching to the size of the modulus
@@ -1476,6 +1480,12 @@ size_t root_step_capacity(size_t nbits) {
   return c;
 }
 
+size_t pm1_root_step_capacity(size_t nbits) {
+  size_t c = 0;
+  ops_for(nbits).pm1_step_capacity(&c);
+  return c;
+}
+
 RootGenerator::~RootGenerator() { delete impl_; }
 
 int RootGenerator::init(const MontgomeryCurve *C, size_t count, size_t maxbits, mpz_t factor, cudaStream_t s) {
@@ -1486,6 +1496,17 @@ int RootGenerator::init(const MontgomeryCurve *C, size_t count, size_t maxbits, 
   int ret = ROOTS_ERROR;
   if (count == 0) return ret;
   ops_for(mpz_sizeinbase(C[0].n.get(), 2)).make_impl(&impl_, &ret, C, count, maxbits, factor, &failed_, s);
+  return ret;
+}
+
+int RootGenerator::init_pm1(const Pm1Residue *X, size_t count, size_t maxbits, mpz_t factor, cudaStream_t s) {
+  delete impl_;
+  impl_ = nullptr;
+  count_ = count;
+  failed_ = SIZE_MAX;
+  int ret = ROOTS_ERROR;
+  if (count == 0) return ret;
+  ops_for(mpz_sizeinbase(X[0].n.get(), 2)).make_pm1_impl(&impl_, &ret, X, count, maxbits, factor, &failed_, s);
   return ret;
 }
 

@@ -48,6 +48,9 @@ the curves of a GPU stage 1 run processed together. From B1 = 26e7 on, both prog
 `-maxmem 8000`. Other sizes (512 to 4096 bits, a speedup of 160–240× from B1 = 3e6 on) are
 in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
+It also runs P-1 stage 2 for residues saved by `ecm -pm1 -save`, with the same algorithm
+(roots x^f(v) + x^-f(v)); see [P-1](#usage) below.
+
 gpuecm2 can be used in two ways:
 
 - **The `gpuecm2` program** (built by default): stage 2 of residues saved by any GMP-ECM
@@ -89,6 +92,16 @@ The options mean what they mean for `ecm` (stage 2 only). In addition:
   more memory, so limbs stay the default there. `-rns` and `-no-rns` force one or the other
   for all sizes; `GPUECM2_RNS=1` or `0` in the environment does the same, also for programs
   using the C interface.
+- **P-1.** Residues saved by `ecm -pm1 -save` (`METHOD=P-1`) get a P-1 stage 2 on the GPU
+  with the same algorithm and parameters as ECM: the roots of F and G are x^f(v) + x^-f(v)
+  instead of x(f(v) P), x the stage 1 residue. Since x^a + x^-a = x^b + x^-b (mod p) exactly
+  when a = ±b modulo the order of x, every prime q in [B2min, B2] is covered (q = i d1 ± j d2)
+  and `-power`/`-dickson` give Brent–Suyama's extension as for ECM. The default B2 is
+  GMP-ECM's for P-1, (B1/4)^1.7. A root costs two products (no inversions), so the roots take
+  a small part of the time and the polynomial arithmetic dominates. GMP-ECM's own P-1 stage 2
+  is a different algorithm (`pm1fs2`), so the output is not compared value by value, but
+  every factor whose p − 1 has its largest prime in [B2min, B2] is found by both
+  (`tests/pm1_tests.py`). P+1 residues are skipped with a message.
 - Consecutive residues of the same number (as `ecm -save` and `ecm -gpu -save` write them) are
   processed together on the GPU when one curve alone cannot keep it busy (B1 below about 1e7).
   `-batch n` sets the number of residues per batch (default: automatic; `-batch 1` turns
